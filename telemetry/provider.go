@@ -156,7 +156,7 @@ type routeResolver interface {
 // requests with traces and metrics.
 //
 // It can wrap a single route handler or a whole *http.ServeMux. When it wraps
-// a mux directly, the route is resolved before the span starts, so span names
+// a whole mux, the route is resolved before the span starts, so span names
 // and http.route are correct. Other middleware placed between this one and the
 // mux hides the mux, and spans are then named "<METHOD> 404 Not Found".
 func (p *Provider) HTTPMiddleware() func(http.Handler) http.Handler {
