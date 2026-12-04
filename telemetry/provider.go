@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -148,8 +149,13 @@ func (p *Provider) LoggerProvider() log.LoggerProvider {
 
 // HTTPMiddleware constructs a plain http middleware that instruments incoming
 // requests with traces and metrics.
-func (p *Provider) HTTPMiddleware() func(http.Handler) http.Handler {
-	otelMW := otelhttp.NewMiddleware("http-server",
+func (p *Provider) HTTPMiddleware(opts ...HTTPMiddlewareOption) func(http.Handler) http.Handler {
+	var cfg httpMiddlewareConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	otelOpts := []otelhttp.Option{
 		otelhttp.WithPropagators(p.propagator),
 		otelhttp.WithTracerProvider(p.tracerProvider),
 		otelhttp.WithMeterProvider(p.meterProvider),
@@ -159,7 +165,14 @@ func (p *Provider) HTTPMiddleware() func(http.Handler) http.Handler {
 			}
 			return r.Pattern
 		}),
-	)
+	}
+	if len(cfg.skipPaths) > 0 {
+		otelOpts = append(otelOpts, otelhttp.WithFilter(func(r *http.Request) bool {
+			return !slices.Contains(cfg.skipPaths, r.URL.Path)
+		}))
+	}
+
+	otelMW := otelhttp.NewMiddleware("http-server", otelOpts...)
 	return func(h http.Handler) http.Handler {
 		return otelMW(labelerMiddleware(h))
 	}

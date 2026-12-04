@@ -10,6 +10,14 @@ import (
 // OptionFunc is a function that configures the telemetry provider.
 type OptionFunc func(*config)
 
+// HTTPMiddlewareOption configures the middleware returned by
+// Provider.HTTPMiddleware.
+type HTTPMiddlewareOption func(*httpMiddlewareConfig)
+
+type httpMiddlewareConfig struct {
+	skipPaths []string
+}
+
 // WithLocal switches the OpenTelemetry collector backends off and enables a
 // simple stdout backend for logs, metrics and traces.
 func WithLocal(isLocal bool) OptionFunc {
@@ -88,5 +96,13 @@ func WithHTTPClient(client *http.Client) OptionFunc {
 func WithMinSeverity(s minsev.Severitier) OptionFunc {
 	return func(c *config) {
 		c.minSeverity = s
+	}
+}
+
+// WithSkipPaths leaves requests to these exact paths untraced and out of the
+// HTTP metrics, e.g. health probes.
+func WithSkipPaths(paths ...string) HTTPMiddlewareOption {
+	return func(c *httpMiddlewareConfig) {
+		c.skipPaths = append(c.skipPaths, paths...)
 	}
 }

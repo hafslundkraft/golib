@@ -40,7 +40,7 @@ The provider object is used for accessing the tracer and logger:
 * **Logger**: Access the logger using `tel.Logger()`. This logger is configured to include trace and span IDs in its output, which helps correlate logs with traces.
 * **Tracer**: Access the tracer using `tel.Tracer()`. This tracer is used to create spans for tracing operations within your application.
 * **Meter**: Access the meter using `tel.Meter()`. This meter is used for recording metrics.
-* **HTTPMiddleware**: Access using `tel.HTTPMiddleware()`. Constructs a plain http middleware that instruments incoming requests with traces and metrics.
+* **HTTPMiddleware**: Access using `tel.HTTPMiddleware()`. Constructs a plain http middleware that instruments incoming requests with traces and metrics. See [HTTPMiddleware options](#httpmiddleware-options).
 * **HTTPTransport**: Access using `tel.HTTPTransport()`. Constructs an instrumented RoundTripper. Add this to an HTTP client to instrument outgoing HTTP calls.
 
 ## Stdout logs and dedup marker
@@ -65,4 +65,13 @@ The exact behavior of the provider can be configured using options passed to the
 * **WithHTTPClient**: Sets the HTTP client used by the OTLP exporters to send telemetry data. Useful for customizing transport behavior, e.g. injecting authentication, proxies or custom TLS configuration. This has no effect in local mode.
 * **WithMinSeverity**: Drops log records below the given severity. Pass a `minsev.Severity` for a static threshold, or a `*minsev.SeverityVar` to adjust at runtime.
 * **WithTestIDGenerator**: Enables deterministic trace and span ID generation for testing. This should only be used in tests.
+
+### HTTPMiddleware options
+These options are passed to `HTTPMiddleware`, not to `New`:
+
+* **WithSkipPaths**: Leaves requests to these exact paths untraced and out of the HTTP metrics. Useful for health and readiness probes, which would otherwise produce a trace every few seconds. Paths are matched exactly against `r.URL.Path`, without prefixes.
+
+```go
+handler := tel.HTTPMiddleware(telemetry.WithSkipPaths("/health"))(mux)
+```
 

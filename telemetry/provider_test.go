@@ -212,3 +212,32 @@ func TestProvider_withMinSeverity(t *testing.T) {
 	require.Contains(t, out, "warn-line")
 	require.Contains(t, out, "error-line")
 }
+
+func TestProvider_HTTPMiddlewareWithSkipPaths(t *testing.T) {
+	//nolint:thelper // synctest.Test takes a test function, not a helper
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		var buf bytes.Buffer
+		tel, shutdown := New(ctx,
+			WithLocalWriter(&buf),
+			WithLocalColors(false),
+		)
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /health", func(http.ResponseWriter, *http.Request) {})
+		mux.HandleFunc("GET /projects", func(http.ResponseWriter, *http.Request) {})
+		handler := tel.HTTPMiddleware(WithSkipPaths("/health"))(mux)
+
+		for _, target := range []string{"/health", "/projects"} {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody))
+			require.Equal(t, http.StatusOK, rec.Code, target)
+		}
+
+		require.NoError(t, shutdown(ctx))
+
+		out := buf.String()
+		require.Contains(t, out, `name="GET /projects"`)
+		require.NotContains(t, out, `name="GET /health"`)
+	})
+}
