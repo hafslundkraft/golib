@@ -14,7 +14,82 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/processors/minsev"
 	"go.opentelemetry.io/otel/codes"
+	metricsdk "go.opentelemetry.io/otel/sdk/metric"
+	tracesdk "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 )
+
+func TestHTTPMiddleware_spanNames(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
+
+	tests := map[string]struct {
+		handler  func(mw func(http.Handler) http.Handler) http.Handler
+		path     string
+		wantName string
+		// wantRoute is the expected http.route attribute; empty means absent.
+		wantRoute string
+	}{
+		"wrapping the mux": {
+			handler: func(mw func(http.Handler) http.Handler) http.Handler {
+				mux := http.NewServeMux()
+				mux.Handle("GET /my-app/{id}", ok)
+				return mw(mux)
+			},
+			path:      "/my-app/42",
+			wantName:  "GET /my-app/{id}",
+			wantRoute: "/my-app/{id}",
+		},
+		"wrapping a route": {
+			handler: func(mw func(http.Handler) http.Handler) http.Handler {
+				mux := http.NewServeMux()
+				mux.Handle("GET /my-app/{id}", mw(ok))
+				return mux
+			},
+			path:      "/my-app/42",
+			wantName:  "GET /my-app/{id}",
+			wantRoute: "/my-app/{id}",
+		},
+		"wrapping the mux, unmatched path": {
+			handler: func(mw func(http.Handler) http.Handler) http.Handler {
+				mux := http.NewServeMux()
+				mux.Handle("GET /my-app/{id}", ok)
+				return mw(mux)
+			},
+			path:     "/unknown",
+			wantName: "GET 404 Not Found",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			tel := &Provider{
+				propagator:     newPropagator(),
+				tracerProvider: tracesdk.NewTracerProvider(tracesdk.WithSpanProcessor(sr)),
+				meterProvider:  metricsdk.NewMeterProvider(),
+			}
+
+			h := tt.handler(tel.HTTPMiddleware())
+			h.ServeHTTP(
+				httptest.NewRecorder(),
+				httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.path, http.NoBody),
+			)
+
+			spans := sr.Ended()
+			require.Len(t, spans, 1)
+			require.Equal(t, tt.wantName, spans[0].Name())
+
+			var route string
+			for _, kv := range spans[0].Attributes() {
+				if kv.Key == semconv.HTTPRouteKey {
+					route = kv.Value.AsString()
+				}
+			}
+			require.Equal(t, tt.wantRoute, route)
+		})
+	}
+}
 
 func TestProvider(t *testing.T) {
 	ctx := t.Context()

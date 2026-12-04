@@ -146,8 +146,19 @@ func (p *Provider) LoggerProvider() log.LoggerProvider {
 	return p.loggerProvider
 }
 
+// routeResolver looks up the route pattern for a request without serving it.
+// *http.ServeMux implements it.
+type routeResolver interface {
+	Handler(r *http.Request) (h http.Handler, pattern string)
+}
+
 // HTTPMiddleware constructs a plain http middleware that instruments incoming
 // requests with traces and metrics.
+//
+// It can wrap a single route handler or a whole *http.ServeMux. When it wraps
+// a whole mux, the route is resolved before the span starts, so span names
+// and http.route are correct. Other middleware placed between this one and the
+// mux hides the mux, and spans are then named "<METHOD> 404 Not Found".
 func (p *Provider) HTTPMiddleware() func(http.Handler) http.Handler {
 	otelMW := otelhttp.NewMiddleware("http-server",
 		otelhttp.WithPropagators(p.propagator),
@@ -161,7 +172,23 @@ func (p *Provider) HTTPMiddleware() func(http.Handler) http.Handler {
 		}),
 	)
 	return func(h http.Handler) http.Handler {
-		return otelMW(labelerMiddleware(h))
+		instrumented := otelMW(labelerMiddleware(h))
+
+		// A mux only sets r.Pattern once it routes the request, which is after
+		// the span has been named and the labeler has run. Resolve it up front.
+		router, ok := h.(routeResolver)
+		if !ok {
+			return instrumented
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Pattern == "" {
+				if _, pattern := router.Handler(r); pattern != "" {
+					r = r.WithContext(r.Context())
+					r.Pattern = pattern
+				}
+			}
+			instrumented.ServeHTTP(w, r)
+		})
 	}
 }
 

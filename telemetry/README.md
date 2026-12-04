@@ -40,7 +40,7 @@ The provider object is used for accessing the tracer and logger:
 * **Logger**: Access the logger using `tel.Logger()`. This logger is configured to include trace and span IDs in its output, which helps correlate logs with traces.
 * **Tracer**: Access the tracer using `tel.Tracer()`. This tracer is used to create spans for tracing operations within your application.
 * **Meter**: Access the meter using `tel.Meter()`. This meter is used for recording metrics.
-* **HTTPMiddleware**: Access using `tel.HTTPMiddleware()`. Constructs a plain http middleware that instruments incoming requests with traces and metrics.
+* **HTTPMiddleware**: Access using `tel.HTTPMiddleware()`. Constructs a plain http middleware that instruments incoming requests with traces and metrics. Wrap either individual route handlers or the whole `*http.ServeMux` (`tel.HTTPMiddleware()(mux)`); both give span names like `GET /items/{id}` and set `http.route`. When wrapping the mux, apply it to the mux directly: other middleware in between hides the route, and spans are named `GET 404 Not Found`.
 * **HTTPTransport**: Access using `tel.HTTPTransport()`. Constructs an instrumented RoundTripper. Add this to an HTTP client to instrument outgoing HTTP calls.
 
 ## Stdout logs and dedup marker
