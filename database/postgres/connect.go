@@ -58,6 +58,15 @@ func WithTracer(tracer pgx.QueryTracer) Option {
 	}
 }
 
+// WithMaxConns sets the maximum number of connections in pools created by
+// [New] and [NewReadOnly]. It has no effect on single connections. When not
+// set, pgxpool's default applies: the greater of 4 and the number of CPUs.
+func WithMaxConns(n int32) Option {
+	return func(cfg *Config) {
+		cfg.maxConns = n
+	}
+}
+
 // Config holds the parameters needed to connect to a PostgreSQL database.
 type Config struct {
 	User       string
@@ -67,6 +76,7 @@ type Config struct {
 	ResourceID string
 	Credential identity.Credential
 	tracer     pgx.QueryTracer
+	maxConns   int32
 }
 
 // New creates a connection pool to the read-write host and verifies
@@ -126,6 +136,9 @@ func newPool(ctx context.Context, cfg *Config, host string) (*pgxpool.Pool, erro
 
 	pgCfg.ConnConfig.OAuthTokenProvider = tokenProvider(ctx, cfg.Credential, cfg.ResourceID)
 	pgCfg.ConnConfig.Tracer = cfg.tracer
+	if cfg.maxConns > 0 {
+		pgCfg.MaxConns = cfg.maxConns
+	}
 
 	// The pool pings a connection that has sat idle before handing it out.
 	// Without a timeout that ping waits as long as the caller's context, often

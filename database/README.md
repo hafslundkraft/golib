@@ -76,6 +76,16 @@ err := postgres.TryTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, 
 })
 ```
 
+## Pool size
+
+Use the `WithMaxConns` option to set the maximum number of connections in
+pools created by `New` and `NewReadOnly`. Without it, pgxpool's default
+applies: the greater of 4 and the number of CPUs.
+
+```go
+pgCfg, err := postgres.NewConfig(os.Getenv, cred, postgres.WithMaxConns(20))
+```
+
 ## Tracing
 
 Use the `WithTracer` option to instrument queries with any `pgx.QueryTracer`
