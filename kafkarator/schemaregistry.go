@@ -35,7 +35,7 @@ type tracedSchemaRegistryClient struct {
 }
 
 type telemetryHTTPTransporter interface {
-	HTTPTransport(rt http.RoundTripper) *otelhttp.Transport
+	HTTPTransport(rt http.RoundTripper) http.RoundTripper
 }
 
 func newSchemaRegistryClient(cfg *SchemaRegistryConfig, tel TelemetryProvider) (SchemaRegistryClient, error) {
@@ -128,10 +128,6 @@ func instrumentHTTPClient(base *http.Client, tel TelemetryProvider) *http.Client
 	rt := c.Transport
 	if rt == nil {
 		rt = http.DefaultTransport
-	}
-
-	if _, already := rt.(*otelhttp.Transport); already {
-		return &c
 	}
 
 	if t, ok := tel.(telemetryHTTPTransporter); ok {

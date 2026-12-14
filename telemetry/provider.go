@@ -210,7 +210,7 @@ func labelerMiddleware(next http.Handler) http.HandlerFunc {
 
 // HTTPTransport constructs an instrumented RoundTripper. Add this to an HTTP
 // client to instrument outgoing HTTP calls.
-func (p *Provider) HTTPTransport(rt http.RoundTripper) *otelhttp.Transport {
+func (p *Provider) HTTPTransport(rt http.RoundTripper) http.RoundTripper {
 	return otelhttp.NewTransport(rt,
 		otelhttp.WithPropagators(p.propagator),
 		otelhttp.WithTracerProvider(p.tracerProvider),
