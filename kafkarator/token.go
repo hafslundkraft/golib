@@ -14,11 +14,11 @@ import (
 	"github.com/hafslundkraft/golib/identity"
 )
 
-// kafkaTokenScope is the scope requested for the Keycloak token used with
+// schemaRegistryScope is the scope requested for the Keycloak token used with
 // [AuthToken]. It adds the Schema Registry roles to the token, which Kafka
 // ignores. If the workload's client may not request it, Keycloak refuses the
 // token with invalid_scope.
-const kafkaTokenScope = "karapace"
+const schemaRegistryScope = "karapace"
 
 // tokenRequestTimeout bounds each request to Keycloak for a token.
 const tokenRequestTimeout = 10 * time.Second
@@ -75,6 +75,6 @@ func newWorkloadTokenSource(broker string) (oauth2.TokenSource, error) {
 
 	return cred.TokenSource(ctx,
 		identity.WithResource(audience),
-		identity.WithScopes(kafkaTokenScope),
+		identity.WithScopes(schemaRegistryScope),
 	), nil
 }
