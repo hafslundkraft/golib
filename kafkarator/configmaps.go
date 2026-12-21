@@ -11,61 +11,60 @@ import (
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 )
 
+// buildKafkaConfigMap returns the librdkafka connection and authentication
+// settings for c.AuthMode.
 func buildKafkaConfigMap(
 	c *Config,
 ) (*kafka.ConfigMap, error) {
-	if c.AuthMode == AuthNotSet {
-		return nil, errors.New("auth not set")
-	}
+	switch c.AuthMode {
+	case AuthNone:
+		return &kafka.ConfigMap{
+			"bootstrap.servers": c.Broker,
+		}, nil
 
-	if c.AuthMode == AuthNone {
+	case AuthPassword:
+		if c.Username == "" || c.Password == "" {
+			return nil, fmt.Errorf("auth mode %s requires a username and a password", c.AuthMode)
+		}
 		conf := &kafka.ConfigMap{
 			"bootstrap.servers": c.Broker,
+			"security.protocol": "SASL_SSL",
+			"sasl.mechanisms":   "SCRAM-SHA-512",
+			"sasl.username":     c.Username,
+			"sasl.password":     c.Password,
 		}
-		return conf, nil
-	}
-	if c.AuthMode == AuthSASL {
-		return saslConfigMap(c)
-	}
+		return conf, setCALocation(conf, c.CACert)
 
-	return tlsConfigMap(c)
+	case AuthToken:
+		conf := &kafka.ConfigMap{
+			"bootstrap.servers": c.Broker,
+			"security.protocol": "SASL_SSL",
+			"sasl.mechanisms":   "OAUTHBEARER",
+		}
+		return conf, setCALocation(conf, c.CACert)
+
+	case AuthNotSet:
+		return nil, errors.New("auth mode not set")
+
+	default:
+		return nil, fmt.Errorf("unknown auth mode %d", c.AuthMode)
+	}
 }
 
-func saslConfigMap(c *Config) (*kafka.ConfigMap, error) {
-	resolvedCA, err := resolveCertPath(c.CACert, "kafka-ca-cert-")
+// setCALocation points conf at caCert for verifying the broker. If caCert is
+// empty, conf is left alone, and librdkafka uses the system's trusted CAs.
+func setCALocation(conf *kafka.ConfigMap, caCert string) error {
+	if strings.TrimSpace(caCert) == "" {
+		return nil
+	}
+
+	resolvedCA, err := resolveCertPath(caCert, "kafka-ca-cert-")
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve CA cert: %w", err)
+		return fmt.Errorf("failed to resolve CA cert: %w", err)
 	}
 
-	conf := &kafka.ConfigMap{
-		"bootstrap.servers": c.Broker,
-		"security.protocol": "sasl_ssl",
-		"sasl.mechanisms":   "OAUTHBEARER",
-		"ssl.ca.location":   resolvedCA,
-	}
-
-	return conf, nil
-}
-
-func tlsConfigMap(c *Config) (*kafka.ConfigMap, error) {
-	if c.TLS.CertFile == "" || c.TLS.KeyFile == "" {
-		return nil, fmt.Errorf("TLS mode enabled but certificate variables are missing")
-	}
-
-	resolvedCA, err := resolveCertPath(c.CACert, "kafka-ca-cert-")
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve CA cert: %w", err)
-	}
-
-	conf := &kafka.ConfigMap{
-		"bootstrap.servers":        c.Broker,
-		"security.protocol":        "SSL",
-		"ssl.key.location":         c.TLS.KeyFile,
-		"ssl.certificate.location": c.TLS.CertFile,
-		"ssl.ca.location":          resolvedCA,
-	}
-
-	return conf, nil
+	(*conf)["ssl.ca.location"] = resolvedCA
+	return nil
 }
 
 func cloneConfigMap(src *kafka.ConfigMap) kafka.ConfigMap {

@@ -12,9 +12,7 @@ func NewSchemaRegistryTestHelper(
 	tel TelemetryProvider,
 ) (SchemaRegistryClient, error) {
 	schemaRegistryConfig := SchemaRegistryConfig{
-		SchemaRegistryURL:      schemaRegistryURL,
-		SchemaRegistryUser:     "",
-		SchemaRegistryPassword: "",
+		SchemaRegistryURL: schemaRegistryURL,
 	}
 	srClient, err := newTestHelperSchemaRegistryClient(schemaRegistryConfig, tel)
 	if err != nil {
@@ -23,7 +21,7 @@ func NewSchemaRegistryTestHelper(
 	if err := ensureSchemaRegistered(srClient, topic, schema); err != nil {
 		return nil, fmt.Errorf("failed to ensure schema registered: %w", err)
 	}
-	client, err := newSchemaRegistryClient(&schemaRegistryConfig, tel)
+	client, err := newSchemaRegistryClient(&schemaRegistryConfig, schemaRegistryAuth{}, tel)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create traced schema registry client: %w", err)
 	}
@@ -57,16 +55,7 @@ func newTestHelperSchemaRegistryClient(cfg SchemaRegistryConfig, tel TelemetryPr
 		return nil, fmt.Errorf("schema registry url is empty")
 	}
 
-	var srCfg *sr.Config
-	if cfg.SchemaRegistryUser != "" || cfg.SchemaRegistryPassword != "" {
-		srCfg = sr.NewConfigWithBasicAuthentication(
-			cfg.SchemaRegistryURL,
-			cfg.SchemaRegistryUser,
-			cfg.SchemaRegistryPassword,
-		)
-	} else {
-		srCfg = sr.NewConfig(cfg.SchemaRegistryURL)
-	}
+	srCfg := sr.NewConfig(cfg.SchemaRegistryURL)
 
 	srCfg.HTTPClient = instrumentHTTPClient(srCfg.HTTPClient, tel)
 

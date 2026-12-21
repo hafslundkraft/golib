@@ -25,7 +25,7 @@ type consumerCore struct {
 	consumerGroup string
 
 	// stopAuth stops the OAuth token refresh goroutine feeding this consumer
-	// and waits for it to exit. Nil when not using SASL.
+	// and waits for it to exit. Nil unless the auth mode is AuthToken.
 	stopAuth func()
 }
 

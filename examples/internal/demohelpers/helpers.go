@@ -51,9 +51,7 @@ func SetupKafkaConnection(
 		Broker:   broker,
 		AuthMode: kafkarator.AuthNone,
 		SchemaRegistryConfig: kafkarator.SchemaRegistryConfig{
-			SchemaRegistryURL:      schemaRegistryURL,
-			SchemaRegistryUser:     "",
-			SchemaRegistryPassword: "",
+			SchemaRegistryURL: schemaRegistryURL,
 		},
 		Env:          "test",
 		SystemName:   systemName,

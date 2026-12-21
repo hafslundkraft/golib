@@ -87,19 +87,37 @@ func TestWithProcessorMaxMessages_ValidSucceeds(t *testing.T) {
 	assert.Equal(t, 42, cfg.maxMessages)
 }
 
-// TestSASLScopeErrorMessage verifies that the error surfaced when SASL is
-// selected but no scope is provided references the correct env variable name
-// (AZURE_KAFKA_SCOPE), not the non-existent KAFKA_SASL_SCOPE.
-func TestSASLScopeErrorMessage(t *testing.T) {
+// With AuthToken and no WithTokenSource, NewConnection needs the Happi
+// platform's identity configuration and fails without it.
+func TestNewConnectionTokenWithoutTokenSource(t *testing.T) {
+	t.Setenv("HAPPI_IDP_ISSUER_URL", "")
+
 	cfg := &Config{
-		AuthMode: AuthSASL,
+		AuthMode: AuthToken,
 		Broker:   "broker:9092",
-		CACert:   "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----",
-		SASL:     SASLConfig{Scope: ""},
 	}
 
 	_, err := NewConnection(cfg, newMockTelemetry())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "AZURE_KAFKA_SCOPE")
-	assert.NotContains(t, err.Error(), "KAFKA_SASL_SCOPE")
+	assert.Contains(t, err.Error(), "token source")
+}
+
+// WithTokenSource lets AuthToken work without the Happi platform's identity
+// configuration.
+func TestNewConnectionTokenWithTokenSource(t *testing.T) {
+	t.Setenv("HAPPI_IDP_ISSUER_URL", "")
+
+	cfg := &Config{
+		AuthMode: AuthToken,
+		Broker:   "broker:9092",
+	}
+
+	conn, err := NewConnection(cfg, newMockTelemetry(), WithTokenSource(staticTokenSource("abc")))
+	require.NoError(t, err)
+	assert.NotNil(t, conn.tokenProvider)
+}
+
+func TestNewConnectionRejectsAuthNotSet(t *testing.T) {
+	_, err := NewConnection(&Config{Broker: "broker:9092"}, newMockTelemetry())
+	require.Error(t, err)
 }

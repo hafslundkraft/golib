@@ -63,7 +63,7 @@ func TestWriterCloseStopsOAuthRefreshOnlyOnce(t *testing.T) {
 	}
 }
 
-// Without SASL there is no loop and stopAuth is nil; Close must not panic.
+// Without AuthToken there is no loop and stopAuth is nil; Close must not panic.
 func TestWriterCloseWithoutOAuthRefresh(t *testing.T) {
 	w := newTestWriter(t, nil)
 
@@ -144,11 +144,11 @@ func (stubTokenProvider) GetAccessToken(context.Context) (kafka.OAuthBearerToken
 	}, nil
 }
 
-// saslConnection puts Writer/Reader on the SASL path without Entra ID or a broker.
+// saslConnection puts Writer/Reader on the AuthToken path without Keycloak or a broker.
 func saslConnection() *Connection {
 	return &Connection{
 		config: Config{
-			AuthMode:     AuthSASL,
+			AuthMode:     AuthToken,
 			SystemName:   "oauth",
 			Env:          "test",
 			WorkloadName: "lifetime",
@@ -266,7 +266,7 @@ func TestConnectionTestStopsOAuthRefreshLoop(t *testing.T) {
 // newTestWriter builds a Writer over a producer pointed at the dummy broker.
 // stopAuth stands in for the refresh loop's stop func and is handed the producer
 // so callers can assert on teardown order; a nil stopAuth is passed through as a
-// nil func, matching the no-SASL case.
+// nil func, matching the case without AuthToken.
 func newTestWriter(t *testing.T, stopAuth func(*kafka.Producer)) *Writer {
 	t.Helper()
 	tel := newMockTelemetry()

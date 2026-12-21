@@ -70,9 +70,12 @@ type options struct {
 	srClient    SchemaRegistryClient
 }
 
-// WithTokenSource provides the optional TokenSource to use instead of default token provider.
+// WithTokenSource sets the source of the tokens sent to Kafka and the Schema
+// Registry with [AuthToken], in place of the workload's Keycloak tokens. Other
+// auth modes ignore it.
 //
-// ts is called from the OAuth refresh loop, which cannot cancel it: oauth2.TokenSource
+// ts is called for every Schema Registry request, so it should cache its
+// tokens, as [oauth2.ReuseTokenSource] does. ts is also called from the OAuth refresh loop, which cannot cancel it: oauth2.TokenSource
 // takes no context. Back ts with an http.Client that has a timeout, otherwise a stalled
 // token fetch blocks whoever is waiting for the loop to exit — Writer.Close,
 // Reader.Close, Processor.Close or Connection.Test — for as long as it lasts.
@@ -90,7 +93,14 @@ func WithSchemaRegistryClient(client SchemaRegistryClient) Option {
 	}
 }
 
-// NewConnection creates and returns a new connection.
+// NewConnection returns a Connection for config. It records the library
+// version and config.AuthMode in the kafkarator_info metric.
+//
+// With [AuthToken], the tokens come from the source given by [WithTokenSource],
+// or else from Keycloak for the Happi workload, configured by the Happi
+// platform's environment variables. NewConnection fails if that configuration
+// is missing, but fetches no token; the methods that open a Kafka client, such
+// as Writer and Reader, fail if no token can be fetched.
 func NewConnection(
 	config *Config,
 	tel TelemetryProvider,
@@ -113,31 +123,36 @@ func NewConnection(
 		return nil, fmt.Errorf("failed building Kafka config map: %w", err)
 	}
 
-	var tp auth.AccessTokenProvider
+	var (
+		tp auth.AccessTokenProvider
+		ts oauth2.TokenSource
+	)
 
-	if config.AuthMode == AuthSASL {
-		switch {
-		case o.tokenSource != nil:
-			tp = auth.NewOAuth2TokenSourceAdapter(o.tokenSource)
-
-		default:
-			if config.SASL.Scope == "" {
-				return nil, fmt.Errorf("%s env variable not set", envAzureScope)
-			}
-
-			tp, err = auth.NewDefaultTokenProvider(config.SASL.Scope)
+	if config.AuthMode == AuthToken {
+		ts = o.tokenSource
+		if ts == nil {
+			ts, err = newWorkloadTokenSource(config.Broker)
 			if err != nil {
-				return nil, fmt.Errorf("failed to create token provider: %w", err)
+				return nil, fmt.Errorf("create token source: %w", err)
 			}
 		}
+		tp = auth.NewOAuth2TokenSourceAdapter(ts)
 	}
 
 	srClient := o.srClient
 	if srClient == nil && config.SchemaRegistryConfig.SchemaRegistryURL != "" {
-		srClient, err = newSchemaRegistryClient(&config.SchemaRegistryConfig, tel)
+		srAuth, err := newSchemaRegistryAuth(config, ts)
+		if err != nil {
+			return nil, fmt.Errorf("schema registry auth: %w", err)
+		}
+		srClient, err = newSchemaRegistryClient(&config.SchemaRegistryConfig, srAuth, tel)
 		if err != nil {
 			return nil, fmt.Errorf("schema registry client: %w", err)
 		}
+	}
+
+	if err := recordInfo(context.Background(), tel.Meter(), config.AuthMode); err != nil {
+		return nil, err
 	}
 
 	return &Connection{
@@ -159,7 +174,7 @@ func (c *Connection) Test(ctx context.Context) error {
 	}
 	defer admin.Close()
 
-	if c.config.AuthMode == AuthSASL {
+	if c.config.AuthMode == AuthToken {
 		// The refresh loop is scoped to this call: the admin client does not
 		// outlive Test, so neither should the goroutine feeding it tokens.
 		stopAuth, err := c.startOAuth(ctx, admin)
@@ -204,7 +219,7 @@ func (c *Connection) Writer() (_ *Writer, err error) {
 		}
 	}()
 
-	if c.config.AuthMode == AuthSASL {
+	if c.config.AuthMode == AuthToken {
 		// The refresh loop is scoped to this producer, not to the Connection:
 		// it must stop when the writer is closed, not at process exit.
 		if stopAuth, err = c.startOAuth(context.Background(), p); err != nil {
@@ -370,7 +385,7 @@ func (c *Connection) openReadToEndConsumer(topic string) (*consumerCore, error) 
 }
 
 // openConsumer creates a consumer from conf and starts the OAuth refresh loop
-// feeding it when using SASL. The consumer is neither subscribed nor assigned;
+// feeding it with [AuthToken]. The consumer is neither subscribed nor assigned;
 // that is up to the caller, who must close it. group is the consumer group
 // recorded in telemetry, and may be empty.
 func (c *Connection) openConsumer(conf kafka.ConfigMap, topic, group string) (_ *consumerCore, err error) {
@@ -390,7 +405,7 @@ func (c *Connection) openConsumer(conf kafka.ConfigMap, topic, group string) (_ 
 		}
 	}()
 
-	if c.config.AuthMode == AuthSASL {
+	if c.config.AuthMode == AuthToken {
 		// The refresh loop is scoped to this consumer, not to the Connection:
 		// it must stop when the consumer is closed, not at process exit.
 		if stopAuth, err = c.startOAuth(context.Background(), consumer); err != nil {

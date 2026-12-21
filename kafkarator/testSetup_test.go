@@ -20,9 +20,7 @@ func TestMain(m *testing.M) {
 	ctx := context.Background()
 
 	os.Setenv("HAPPI_ENV", "test")
-	os.Setenv("KAFKA_SASL_SCOPE", "dummy-scope")
-	os.Setenv("KAFKA_AUTH_TYPE", "tls")
-	os.Setenv("SCHEMA_REGISTRY_PASSWORD", "dummy")
+	os.Setenv("SNAPPI_KAFKA_AUTH_METHOD", "none")
 
 	kafkaContainer, err := testkafka.Run(
 		ctx,
@@ -48,9 +46,7 @@ func TestMain(m *testing.M) {
 		Broker:   broker,
 		AuthMode: AuthNone, // No auth for test container
 		SchemaRegistryConfig: SchemaRegistryConfig{
-			SchemaRegistryPassword: "dummy",
-			SchemaRegistryUser:     "none",
-			SchemaRegistryURL:      "",
+			SchemaRegistryURL: "",
 		},
 		SystemName:   "kafkarator",
 		Env:          "test",
