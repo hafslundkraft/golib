@@ -253,7 +253,7 @@ This section describes v0.6.0 and later. For earlier versions, see
 
 Other values make `ConfigFromEnvVars` return an error. kafkarator never falls back to another method.
 
-With `token`, the token is requested from the IDP at `HAPPI_IDP_ISSUER_URL` with the scope `karapace`, and with the host of the first broker as `resource`.
+With `token`, the token is requested from the IDP at `HAPPI_IDP_ISSUER_URL` with the scope `karapace_read`, and with the host of the first broker as `resource`.
 
 You can provide your own `oauth2.TokenSource` for `token` instead. It is called for every Schema Registry request, so it should cache its tokens, as `oauth2.ReuseTokenSource` does:
 

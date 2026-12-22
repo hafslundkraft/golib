@@ -18,7 +18,7 @@ import (
 // [AuthToken]. It adds the Schema Registry roles to the token, which Kafka
 // ignores. If the workload's client may not request it, Keycloak refuses the
 // token with invalid_scope.
-const schemaRegistryScope = "karapace"
+const schemaRegistryScope = "karapace_read"
 
 // tokenRequestTimeout bounds each request to Keycloak for a token.
 const tokenRequestTimeout = 10 * time.Second
