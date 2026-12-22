@@ -40,7 +40,7 @@ func (s *countingTokenSource) Token() (*oauth2.Token, error) {
 type failingTokenSource struct{}
 
 func (failingTokenSource) Token() (*oauth2.Token, error) {
-	return nil, &oauth2.RetrieveError{ErrorCode: "invalid_scope", ErrorDescription: "Invalid scopes: karapace_read"}
+	return nil, &oauth2.RetrieveError{ErrorCode: "invalid_scope", ErrorDescription: "Invalid scopes: karapace_schema_read"}
 }
 
 // registryStub is a Schema Registry that records the Authorization header of
