@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	semconv "go.opentelemetry.io/otel/semconv/v1.38.0"
 	"go.opentelemetry.io/otel/semconv/v1.38.0/messagingconv"
@@ -484,4 +486,62 @@ func setPollSpanAttrs(span trace.Span, msgs []Message) {
 		}
 	}
 	span.SetAttributes(attrs...)
+}
+
+const (
+	// infoMetricName is the gauge that reports the library version and the
+	// auth mode of each Connection.
+	infoMetricName = "kafkarator_info"
+
+	// modulePath is the path of this module in build information.
+	modulePath = "github.com/hafslundkraft/golib/kafkarator"
+)
+
+// recordInfo sets the kafkarator_info gauge to 1, with the library version
+// and authMode as the attributes version and auth_method.
+func recordInfo(ctx context.Context, meter metric.Meter, authMode AuthMode) error {
+	gauge, err := meter.Int64Gauge(
+		infoMetricName,
+		metric.WithDescription("Version and authentication method of kafkarator. The value is always 1."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s gauge: %w", infoMetricName, err)
+	}
+
+	gauge.Record(ctx, 1, metric.WithAttributes(
+		attribute.String("version", libraryVersion()),
+		attribute.String("auth_method", authMode.String()),
+	))
+	return nil
+}
+
+// libraryVersion returns the version of this module in the running binary, as
+// Go records it: a tag such as "v0.5.0" or a pseudo-version. It returns
+// "(devel)" when the module is built from a local directory, and "unknown"
+// when the binary has no build information.
+func libraryVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+
+	version := ""
+	if info.Main.Path == modulePath {
+		version = info.Main.Version
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != modulePath {
+			continue
+		}
+		version = dep.Version
+		if dep.Replace != nil {
+			version = dep.Replace.Version
+		}
+		break
+	}
+
+	if version == "" {
+		return "(devel)"
+	}
+	return version
 }

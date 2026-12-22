@@ -2,7 +2,7 @@
 
 ![Version](https://img.shields.io/github/v/tag/hafslundkraft/golib?filter=kafkarator/v*&label=version)
 
-A Go library for connecting to and interacting with Kafka services, with support for both TLS-secured and SASL (OAuth) connections.
+A Go library for connecting to and interacting with Kafka services and the Schema Registry.
 
 The reason for you to use this package, instead of just using a library such as `github.com/confluentinc/confluent-kafka-go/v2` (
 which is used internally here), is that this package integrates with the module `github.com/hafslundkraft/golib/telemetry`,
@@ -238,65 +238,57 @@ if err != nil {
     log.Fatal(err)
 }
 ```
-By default, kafkarator uses Azure DefaultAzureCredential to obtain OAuth access tokens.
-When using default Azure provider, you must set the OAuth scope as an env variable: 
+This section describes v0.6.0 and later. For earlier versions, see
+[Versions before v0.6.0](#versions-before-v060).
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `AZURE_KAFKA_SCOPE` | Azure scope to use for fetching tokens to authenticate with to Aiven | `api://aaaa-bbbb-cccc-dddd` |
+#### Authentication method
 
+`SNAPPI_KAFKA_AUTH_METHOD` selects how kafkarator authenticates against Kafka and the Schema Registry:
 
-You can proivde your own optional TokenSource to use instead. kafkarator allows oauth2.TokenSource as additional token sources.
+| Value | Kafka | Schema Registry |
+|-------|-------|-----------------|
+| `password` (default) | SASL SCRAM-SHA-512 with `KAFKA_USERNAME` and `KAFKA_PASSWORD` | Basic auth with `KAFKA_USERNAME` and `KAFKA_PASSWORD` |
+| `token` | SASL OAUTHBEARER with a token from the Happi IDP | `Authorization: Bearer` with the same token |
+| `none` | No TLS and no authentication | No authentication |
+
+Other values make `ConfigFromEnvVars` return an error. kafkarator never falls back to another method.
+
+With `token`, the token is requested from the IDP at `HAPPI_IDP_ISSUER_URL` with the scope `karapace_schema_read`, and with the host of the first broker as `resource`.
+
+You can provide your own `oauth2.TokenSource` for `token` instead. It is called for every Schema Registry request, so it should cache its tokens, as `oauth2.ReuseTokenSource` does:
+
 ```go
-ts := oauth2.StaticTokenSource(&oauth2.Token{
-    AccessToken: "my-token", 
-    Expiry: time.Now().Add(1 * time.Hour)
-})
+ts := oauth2.ReuseTokenSource(nil, myTokenSource)
 
 conn, err := kafkarator.NewConnection(config, telemetry, kafkarator.WithTokenSource(ts))
 if err != nil {
     log.Fatal(err)
 }
 ```
-#### Required Environment Variables
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `ENV` | Environment determines which Kafka service and authentication mode | `prod` |
-| `KAFKA_AUTH_TYPE` | Determines how to authenticate with to Aiven | `sasl` or `tls`|
-| `KAFKA_BROKER` | Kafka broker address to use | `broker1:9092` |
-| `KAFKA_CA_CERT` | Either path to the Certificate Authority file, the raw PEM, or a base64-encoded PEM | `/path/to/ca-cert.pem` |
-| `HAPPI_SYSTEM_NAME` | Happi system name. Used for consumer group id generation | `my-system` |
-| `HAPPI_WORKLOAD_NAME` | Happi workload/app/job name. Used for consumer group id generation | `my-worker` |
-| `HAPPI_ENV` | Happi environment name. Used for consumer group id generation | `prod` |
+#### TLS
 
-##### TLS mode
+The broker and the Schema Registry are verified against the system's trusted CAs, so the image must contain a CA bundle, usually from the distribution's `ca-certificates` package. To verify the broker against another CA, set `Config.CACert` in [programmatic configuration](#programmatic-configuration).
 
-These environment variables are necessary as well for TLS mode
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `KAFKA_CERT_FILE` | Path to the client certificate file | `/path/to/client-cert.pem` |
-| `KAFKA_KEY_FILE` | Path to the client key file | `/path/to/client-key.pem` |
+#### Environment variables
 
-##### SASL mode
+| Variable | Required | Description | Example |
+|----------|----------|-------------|---------|
+| `SNAPPI_KAFKA_BROKER` | Yes | Kafka broker address to use | `broker1:9092` |
+| `HAPPI_SYSTEM_NAME` | Yes | Happi system name. Used for consumer group id generation | `my-system` |
+| `HAPPI_WORKLOAD_NAME` | Yes | Happi workload/app/job name. Used for consumer group id generation | `my-worker` |
+| `HAPPI_ENV` | Yes | Happi environment name. Used for consumer group id generation | `prod` |
+| `SNAPPI_KAFKA_AUTH_METHOD` | No | `password`, `token` or `none`. Defaults to `password` | `token` |
+| `KAFKA_USERNAME` | With `password` | Username for Kafka and the Schema Registry | `username` |
+| `KAFKA_PASSWORD` | With `password` | Password for Kafka and the Schema Registry | `pass` |
+| `HAPPI_IDP_ISSUER_URL` | With `token` | Happi IDP issuer URL that tokens are fetched from | |
+| `SNAPPI_KAFKA_SCHEMA_REGISTRY_URL` | No | URL to the desired schema registry | `https://url.com:9090` |
 
-These environment variables are necessary as well for SASL mode. `AZURE_KAFKA_SCOPE` does not need to be set if using a custom token source.
+Schema Registry is optional. If no Schema Registry URL is set, `ConfigFromEnvVars`/`NewConnection` succeed and the resulting `Connection` will not have a Schema Registry client (calling `Deserializer()` / `Serializer()` will panic).
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `AZURE_KAFKA_SCOPE` | Azure scope to use for fetching tokens to authenticate with to Aiven | `api://aaaa-bbbb-cccc-dddd` |
+#### Deprecated variables
 
-
-#### Optional Environment Variables
-
-Schema Registry is optional. If `KAFKA_SCHEMA_REGISTRY_URL` is unset, `ConfigFromEnvVars`/`NewConnection` succeed and the resulting `Connection` will not have a Schema Registry client (calling `Deserializer()` / `Serializer()` will panic). If `KAFKA_SCHEMA_REGISTRY_URL` **is** set, both `KAFKA_USERNAME` and `KAFKA_PASSWORD` become required.
-
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `KAFKA_SCHEMA_REGISTRY_URL` | URL to the desired schema registry | `https://url.com:9090` |
-| `KAFKA_USERNAME` | Username to authenticate with the schema registry (required if URL is set) | `username` |
-| `KAFKA_PASSWORD` | Password to authenticate with the schema registry (required if URL is set) | `pass` |
-
+If `SNAPPI_KAFKA_BROKER` is unset, the broker is read from `KAFKA_BROKER`, and its certificate is verified against `KAFKA_CA_CERT` if that is set: a file path, the raw PEM, or a base64-encoded PEM. If `SNAPPI_KAFKA_BROKER` is set, `KAFKA_BROKER` and `KAFKA_CA_CERT` are ignored. Likewise, if `SNAPPI_KAFKA_SCHEMA_REGISTRY_URL` is unset, the Schema Registry URL is read from `KAFKA_SCHEMA_REGISTRY_URL`. `ConfigFromEnvVars` logs a warning with the default `slog` logger when it uses any of these variables.
 
 ### Programmatic Configuration
 
@@ -304,17 +296,55 @@ Alternatively, you can create a `Config` struct directly:
 
 ```go
 config := kafkarator.Config{
-    Broker:  "broker1:9092",
-    CertFile: "/path/to/client-cert.pem",
-    KeyFile:  "/path/to/client-key.pem",
-    CACert:   "/path/to/ca-cert.pem",
+    Broker:       "broker1:9092",
+    AuthMode:     kafkarator.AuthPassword,
+    Username:     "username",
+    Password:     "pass",
+    SystemName:   "my-system",
+    WorkloadName: "my-worker",
+    Env:          "prod",
 }
 
-conn, err := kafkarator.NewConnection(config, telemetry)
+conn, err := kafkarator.NewConnection(&config, telemetry)
 if err != nil {
     log.Fatal(err)
 }
 ```
+
+### Versions before v0.6.0
+
+These versions select the authentication with `KAFKA_AUTH_TYPE` and use Entra tokens for Kafka, fetched with Azure `DefaultAzureCredential`:
+
+| Variable | Required | Description | Example |
+|----------|----------|-------------|---------|
+| `KAFKA_BROKER` | Yes | Kafka broker address to use | `broker1:9092` |
+| `KAFKA_AUTH_TYPE` | Yes | `sasl` (OAUTHBEARER with an Entra token), `tls` (client certificate) or `noauth` | `sasl` |
+| `KAFKA_CA_CERT` | Yes | CA certificate: a file path, the raw PEM, or a base64-encoded PEM | `/path/to/ca-cert.pem` |
+| `AZURE_KAFKA_SCOPE` | With `sasl`, unless `WithTokenSource` is given | Entra scope for the OAUTHBEARER token | `api://aaaa-bbbb-cccc-dddd` |
+| `KAFKA_CERT_FILE` | With `tls` | Path to the client certificate file | `/path/to/client-cert.pem` |
+| `KAFKA_KEY_FILE` | With `tls` | Path to the client key file | `/path/to/client-key.pem` |
+| `KAFKA_SCHEMA_REGISTRY_URL` | No | URL to the desired schema registry | `https://url.com:9090` |
+| `KAFKA_USERNAME` | If `KAFKA_SCHEMA_REGISTRY_URL` is set | Username for the Schema Registry | `username` |
+| `KAFKA_PASSWORD` | If `KAFKA_SCHEMA_REGISTRY_URL` is set | Password for the Schema Registry | `pass` |
+
+`HAPPI_SYSTEM_NAME`, `HAPPI_WORKLOAD_NAME` and `HAPPI_ENV` are as in the table above.
+
+### Upgrading to v0.6.0
+
+`KAFKA_AUTH_TYPE`, `AZURE_KAFKA_SCOPE`, `KAFKA_CERT_FILE` and `KAFKA_KEY_FILE` are ignored.
+
+| Before | After |
+|--------|-------|
+| `KAFKA_AUTH_TYPE=sasl` with `AZURE_KAFKA_SCOPE` | `SNAPPI_KAFKA_AUTH_METHOD=password` or `token` |
+| `KAFKA_AUTH_TYPE=noauth` | `SNAPPI_KAFKA_AUTH_METHOD=none` |
+| `KAFKA_AUTH_TYPE=tls` with `KAFKA_CERT_FILE` and `KAFKA_KEY_FILE` | Not supported |
+| `KAFKA_BROKER` with `KAFKA_CA_CERT` | `SNAPPI_KAFKA_BROKER`, verified against the system's trusted CAs. `KAFKA_BROKER` with optional `KAFKA_CA_CERT` still works, with a warning, see [Deprecated variables](#deprecated-variables) |
+| `KAFKA_SCHEMA_REGISTRY_URL` | `SNAPPI_KAFKA_SCHEMA_REGISTRY_URL`. `KAFKA_SCHEMA_REGISTRY_URL` still works, with a warning |
+
+Code that builds `Config` itself must change:
+
+- `AuthSASL`, `AuthTLS`, `SASLConfig`, `TLSConfig`, `Config.SASL`, `Config.TLS`, `SchemaRegistryConfig.SchemaRegistryUser` and `SchemaRegistryConfig.SchemaRegistryPassword` are removed. Use `AuthPassword` or `AuthToken`, and `Config.Username` and `Config.Password`, which are also used for the Schema Registry.
+- `WithTokenSource` applies only to `AuthToken`, and its tokens are also used for the Schema Registry.
 
 ## Usage
 
@@ -354,6 +384,7 @@ The library automatically records the following metrics:
 | `messaging.client.sent.messages` | Counter | Number of messages sent to Kafka | `messaging.system=kafka`, `messaging.operation.name=send`, `messaging.destination.name` (topic), `messaging.destination.partition.id`, `error.type` (on failure) |
 | `messaging.client.consumed.messages` | Counter | Number of messages consumed from Kafka | `messaging.system=kafka`, `messaging.operation.name=poll`, `messaging.destination.name` (topic), `messaging.consumer.group.name`, `messaging.destination.partition.id` |
 | `messaging.client.poll.failures` | Counter | Number of poll failures | `messaging.system=kafka`, `messaging.operation.name=poll`, `messaging.operation.type=receive`, `messaging.destination.name` (topic), `messaging.consumer.group.name`, `error.type` |
+| `kafkarator_info` | Gauge | Always 1. Recorded by `NewConnection` | `version` (kafkarator's module version, or `(devel)` when built from a local directory), `auth_method` (`password`, `token` or `none`) |
 
 ### Traces
 

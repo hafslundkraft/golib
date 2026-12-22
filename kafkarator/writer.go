@@ -104,7 +104,7 @@ type Writer struct {
 	closed                  atomic.Bool
 
 	// stopAuth stops the OAuth token refresh goroutine feeding this writer's
-	// producer and waits for it to exit. Nil when not using SASL.
+	// producer and waits for it to exit. Nil unless the auth mode is AuthToken.
 	stopAuth func()
 
 	// pending tracks in-flight per-message delivery goroutines so Flush can wait

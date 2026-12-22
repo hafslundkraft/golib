@@ -1,7 +1,9 @@
 package kafkarator
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 )
@@ -12,33 +14,39 @@ import (
 const DefaultMaxPollIntervalMs = 300_000
 
 const (
-	// envBrokers is the environment variable for Kafka broker addresses (comma-separated)
-	envBroker = "KAFKA_BROKER"
+	// envBroker is the environment variable for Kafka broker addresses
+	// (comma-separated). The broker is verified against the system's trusted
+	// CAs.
+	envBroker = "SNAPPI_KAFKA_BROKER"
 
-	// envCertFile is the environment variable for the Kafka certificate file path
-	envCertFile = "KAFKA_CERT_FILE"
+	// envDeprecatedBroker is read for the broker addresses if envBroker is
+	// unset or blank.
+	envDeprecatedBroker = "KAFKA_BROKER"
 
-	// envKeyFile is the environment variable for the Kafka key file path
-	envKeyFile = "KAFKA_KEY_FILE"
+	// envDeprecatedCACert is the environment variable for the CA certificate
+	// that verifies the broker at envDeprecatedBroker. Optional, and read only
+	// together with envDeprecatedBroker.
+	envDeprecatedCACert = "KAFKA_CA_CERT"
 
-	// envCACert is the environment variable for the Kafka CA certification
-	envCACert = "KAFKA_CA_CERT"
+	// envAuthMethod is the environment variable that selects the
+	// authentication method against Kafka and the Schema Registry.
+	envAuthMethod = "SNAPPI_KAFKA_AUTH_METHOD"
 
-	// envAzureOID is the client object id for the app in Azure
-	envAzureScope = "AZURE_KAFKA_SCOPE"
-
-	// envAuthMode tells which auth mode to use for Kafka
-	envAuthType = "KAFKA_AUTH_TYPE"
-
-	// envSchemaRegistryUser is the user for the Aiven Schema Registry
+	// envKafkaUser is the username for Kafka and the Schema Registry with
+	// [AuthPassword].
 	envKafkaUser = "KAFKA_USERNAME"
 
-	// envSchemaRegistryPassword is the password for the Aiven Schema Registry user
+	// envKafkaPassword is the password for Kafka and the Schema Registry with
+	// [AuthPassword].
 	// #nosec G101 -- This is an environment variable *name*, not a credential.
 	envKafkaPassword = "KAFKA_PASSWORD"
 
 	// envSchemaRegistryURL is the URL for the Aiven Schema Registry
-	envSchemaRegistryURL = "KAFKA_SCHEMA_REGISTRY_URL"
+	envSchemaRegistryURL = "SNAPPI_KAFKA_SCHEMA_REGISTRY_URL"
+
+	// envDeprecatedSchemaRegistryURL is read for the Schema Registry URL if
+	// envSchemaRegistryURL is unset or blank.
+	envDeprecatedSchemaRegistryURL = "KAFKA_SCHEMA_REGISTRY_URL"
 
 	// envHappiWorkloadName is the name of the workload on the happi platform.
 	envHappiWorkloadName = "HAPPI_WORKLOAD_NAME"
@@ -50,69 +58,90 @@ const (
 	envHappiEnvName = "HAPPI_ENV"
 )
 
-// SASLConfig contains necessary configuration needed to connect to Kafka with SASL
-type SASLConfig struct {
-	Scope       string // Azure scope
-	ExpectedOID string // Optional: validate service account OID
-}
-
-// TLSConfig contains necessary configuration needed to connect to Kafka with TLS
-type TLSConfig struct {
-	// CertFile is the certificate file of the Kafka service.
-	CertFile string
-
-	// KeyFile is the file containing the key to the Kafka service.
-	KeyFile string
-}
-
 // SchemaRegistryConfig contains the config for the schema registry
 type SchemaRegistryConfig struct {
 	// SchemaRegistryURL is the URL for the schema registry URL
 	SchemaRegistryURL string
-
-	// SchemaRegistryUser is the username for the schema registry
-	SchemaRegistryUser string
-
-	// SchemaRegistryPassword is the password to use for authentication towards the registry
-	SchemaRegistryPassword string
 }
 
 // AuthMode indicates which type of authentication (if any) should
-// be used against Kafka.
+// be used against Kafka and the Schema Registry.
 type AuthMode int
 
 const (
-	// AuthNotSet indicates that the authentication mode has not been set. This
-	// is probably an error.
+	// AuthNotSet indicates that the authentication mode has not been set.
+	// [NewConnection] rejects it.
 	AuthNotSet AuthMode = iota
 
-	// AuthNone indicates that no authentication should be performed. This is
-	// mostly in use in tests.
+	// AuthNone connects to Kafka without TLS and authentication, and to the
+	// Schema Registry without authentication. It is meant for tests against a
+	// local Kafka.
 	AuthNone
 
-	// AuthSASL indicates that SASL auth shall be used.
-	AuthSASL
+	// AuthPassword authenticates with [Config.Username] and [Config.Password]:
+	// SASL SCRAM-SHA-512 over TLS against Kafka, and basic auth against the
+	// Schema Registry.
+	AuthPassword
 
-	// AuthTLS indicates that TLS auth shall be used.
-	AuthTLS
+	// AuthToken authenticates with a Happi workload token from Keycloak: SASL
+	// OAUTHBEARER over TLS against Kafka, and a bearer token against the Schema
+	// Registry. The token is refreshed before it expires.
+	AuthToken
 )
+
+// String returns the value of SNAPPI_KAFKA_AUTH_METHOD that selects m:
+// "none", "password" or "token". AuthNotSet and unknown values give "".
+func (m AuthMode) String() string {
+	switch m {
+	case AuthNone:
+		return "none"
+	case AuthPassword:
+		return "password"
+	case AuthToken:
+		return "token"
+	default:
+		return ""
+	}
+}
+
+// parseAuthMode returns the AuthMode for a value of SNAPPI_KAFKA_AUTH_METHOD.
+// An empty value gives [AuthPassword].
+func parseAuthMode(value string) (AuthMode, error) {
+	switch value {
+	case "":
+		return AuthPassword, nil
+	case "none":
+		return AuthNone, nil
+	case "password":
+		return AuthPassword, nil
+	case "token":
+		return AuthToken, nil
+	default:
+		return AuthNotSet, fmt.Errorf(
+			"invalid value %q for %s: must be one of token, password or none",
+			value, envAuthMethod,
+		)
+	}
+}
 
 // Config contains all necessary configuration needed to connect to Kafka.
 type Config struct {
 	// Broker is the Kafka broker
 	Broker string
 
-	// Which authentication mode to use towards Kafka service
+	// AuthMode is the authentication method against Kafka and the Schema
+	// Registry.
 	AuthMode AuthMode
 
-	// CA certificate for the service
+	// CACert is the CA certificate that verifies the Kafka broker: a file
+	// path, a PEM or a base64-encoded PEM. If empty, the system's trusted CAs
+	// are used. It is not used with [AuthNone] or for the Schema Registry.
 	CACert string
 
-	// SASL configuration
-	SASL SASLConfig
-
-	// SASL configuration
-	TLS TLSConfig
+	// Username and Password authenticate against Kafka and the Schema
+	// Registry with [AuthPassword]. Other modes ignore them.
+	Username string
+	Password string
 
 	// Schema registry configuration
 	SchemaRegistryConfig SchemaRegistryConfig
@@ -134,63 +163,55 @@ type Config struct {
 	MaxPollIntervalMs int
 }
 
-// ConfigFromEnvVars loads and returns an instance with values that are fetched from environment variables defined
-// in this package. If any of these variables do not exist, an error is returned.
+// ConfigFromEnvVars returns a Config read from the environment.
+//
+// SNAPPI_KAFKA_AUTH_METHOD selects [Config.AuthMode]: "token", "password" or
+// "none". If it is unset or empty, the mode is [AuthPassword].
+// SNAPPI_KAFKA_BROKER, HAPPI_SYSTEM_NAME, HAPPI_WORKLOAD_NAME and HAPPI_ENV are
+// required, and so are KAFKA_USERNAME and KAFKA_PASSWORD with "password".
+// SNAPPI_KAFKA_SCHEMA_REGISTRY_URL is optional. [Config.CACert] is left empty,
+// so the broker is verified against the system's trusted CAs.
+//
+// It returns an error if SNAPPI_KAFKA_AUTH_METHOD has another value or a
+// required variable is unset or empty.
+//
+// If SNAPPI_KAFKA_BROKER is unset or blank, the broker is read from the
+// deprecated KAFKA_BROKER, and [Config.CACert] from KAFKA_CA_CERT, which is
+// optional. If SNAPPI_KAFKA_SCHEMA_REGISTRY_URL is unset or blank, the URL is
+// read from the deprecated KAFKA_SCHEMA_REGISTRY_URL. When it uses a deprecated
+// variable, ConfigFromEnvVars logs a warning to [slog.Default].
 func ConfigFromEnvVars() (*Config, error) {
 	cfg := Config{}
 
-	authType := strings.ToLower(os.Getenv(envAuthType))
-	var authMode AuthMode
-	switch authType {
-	case "noauth":
-		authMode = AuthNone
-	case "sasl":
-		authMode = AuthSASL
-	case "tls":
-		authMode = AuthTLS
-	default:
-		return &Config{}, fmt.Errorf("illegal value %s for env (%s)", authType, envAuthType)
+	authMode, err := parseAuthMode(strings.TrimSpace(os.Getenv(envAuthMethod)))
+	if err != nil {
+		return &Config{}, err
 	}
 
 	cfg.AuthMode = authMode
 
-	broker := os.Getenv(envBroker)
-	if broker == "" {
+	cfg.Broker, cfg.CACert = brokerFromEnv()
+	if cfg.Broker == "" {
 		return &Config{}, fmt.Errorf("env is not set (%s)", envBroker)
 	}
 
-	cfg.Broker = broker
-
-	caCert := os.Getenv(envCACert)
-	if caCert == "" {
-		return &Config{}, fmt.Errorf("env is not set (%s)", envCACert)
-	}
-
-	cfg.CACert = caCert
-
-	srConfig, err := getSRConfig()
-	if err != nil {
-		return &Config{}, err
-	}
-	if srConfig != nil {
-		cfg.SchemaRegistryConfig = *srConfig
-	}
-
-	if authType == "sasl" {
-		saslConfig, err := getSASLConfig()
-		if err != nil {
-			return &Config{}, err
-		}
-		cfg.SASL = *saslConfig
-	} else {
-
-		tlsConfig, err := getTLSConfig()
-		if err != nil {
-			return &Config{}, err
+	if authMode == AuthPassword {
+		cfg.Username = os.Getenv(envKafkaUser)
+		if cfg.Username == "" {
+			return &Config{}, fmt.Errorf("environment variable %s is not set (required by %s=%s)",
+				envKafkaUser, envAuthMethod, authMode)
 		}
 
-		cfg.TLS = *tlsConfig
+		cfg.Password = os.Getenv(envKafkaPassword)
+		if cfg.Password == "" {
+			return &Config{}, fmt.Errorf("environment variable %s is not set (required by %s=%s)",
+				envKafkaPassword, envAuthMethod, authMode)
+		}
 	}
+
+	// The Schema Registry is optional. Without a URL, NewConnection creates a
+	// Connection without a Schema Registry client.
+	cfg.SchemaRegistryConfig.SchemaRegistryURL = schemaRegistryURLFromEnv()
 
 	cfg.SystemName = strings.TrimSpace(os.Getenv(envHappiSystemName))
 	cfg.WorkloadName = strings.TrimSpace(os.Getenv(envHappiWorkloadName))
@@ -211,52 +232,62 @@ func ConfigFromEnvVars() (*Config, error) {
 	return &cfg, nil
 }
 
-// getSASLConfig returns config for SASL
-// If a custom token provider is given, then the scope does not need to be populated, therefore also no empty check
-func getSASLConfig() (*SASLConfig, error) {
-	return &SASLConfig{
-		Scope:       os.Getenv(envAzureScope), // This does only need to be set if using default token provider
-		ExpectedOID: os.Getenv("KAFKA_SASL_EXPECTED_OID"),
-	}, nil
+// brokerFromEnv returns the broker addresses and the CA certificate that
+// verifies them. SNAPPI_KAFKA_BROKER comes without a CA certificate. If it is
+// unset or blank, KAFKA_BROKER and KAFKA_CA_CERT are returned, and a warning is
+// logged if either is set.
+func brokerFromEnv() (broker, caCert string) {
+	if broker := strings.TrimSpace(os.Getenv(envBroker)); broker != "" {
+		// The broker at SNAPPI_KAFKA_BROKER has a certificate from a public
+		// CA. KAFKA_CA_CERT holds the CA of the broker at KAFKA_BROKER and
+		// would fail to verify it.
+		return broker, ""
+	}
+
+	broker = os.Getenv(envDeprecatedBroker)
+	caCert = os.Getenv(envDeprecatedCACert)
+
+	var used []string
+	if strings.TrimSpace(broker) != "" {
+		used = append(used, envDeprecatedBroker)
+	}
+	if strings.TrimSpace(caCert) != "" {
+		used = append(used, envDeprecatedCACert)
+	}
+	if len(used) > 0 {
+		verb := "is"
+		if len(used) > 1 {
+			verb = "are"
+		}
+		warnDeprecated(fmt.Sprintf(
+			"%s %s deprecated: set %s instead, whose certificate is verified against the system's trusted CAs",
+			strings.Join(used, " and "), verb, envBroker,
+		))
+	}
+
+	return broker, caCert
 }
 
-func getTLSConfig() (*TLSConfig, error) {
-	certFile := os.Getenv(envCertFile)
-	if certFile == "" {
-		return &TLSConfig{}, fmt.Errorf("environment variable %s is not set", envCertFile)
-	}
-	keyFile := os.Getenv(envKeyFile)
-	if keyFile == "" {
-		return &TLSConfig{}, fmt.Errorf("environment variable %s is not set", envKeyFile)
+// schemaRegistryURLFromEnv returns the Schema Registry URL from
+// SNAPPI_KAFKA_SCHEMA_REGISTRY_URL. If it is unset or blank, the URL from
+// KAFKA_SCHEMA_REGISTRY_URL is returned, and a warning is logged if it is set.
+func schemaRegistryURLFromEnv() string {
+	if url := strings.TrimSpace(os.Getenv(envSchemaRegistryURL)); url != "" {
+		return url
 	}
 
-	return &TLSConfig{
-		KeyFile:  keyFile,
-		CertFile: certFile,
-	}, nil
+	url := os.Getenv(envDeprecatedSchemaRegistryURL)
+	if strings.TrimSpace(url) != "" {
+		warnDeprecated(fmt.Sprintf("%s is deprecated: set %s instead",
+			envDeprecatedSchemaRegistryURL, envSchemaRegistryURL))
+	}
+
+	return url
 }
 
-func getSRConfig() (*SchemaRegistryConfig, error) {
-	srURL := os.Getenv(envSchemaRegistryURL)
-	if srURL == "" {
-		// Schema Registry is optional. When the URL is not set, callers get a
-		// Connection without a Schema Registry client (see connection.go).
-		return nil, nil
-	}
-
-	srUser := os.Getenv(envKafkaUser)
-	if srUser == "" {
-		return nil, fmt.Errorf("environment variable %s is not set", envKafkaUser)
-	}
-
-	srPassword := os.Getenv(envKafkaPassword)
-	if srPassword == "" {
-		return nil, fmt.Errorf("environment variable %s is not set", envKafkaPassword)
-	}
-
-	return &SchemaRegistryConfig{
-		SchemaRegistryURL:      srURL,
-		SchemaRegistryUser:     srUser,
-		SchemaRegistryPassword: srPassword,
-	}, nil
+// warnDeprecated logs msg about a deprecated environment variable as a
+// warning. ConfigFromEnvVars has no [TelemetryProvider], so the warning goes to
+// the default slog logger.
+func warnDeprecated(msg string) {
+	slog.Default().WarnContext(context.Background(), msg)
 }

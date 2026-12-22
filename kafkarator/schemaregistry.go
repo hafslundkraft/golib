@@ -2,6 +2,7 @@ package kafkarator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -10,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/oauth2"
 )
 
 const (
@@ -38,7 +40,45 @@ type telemetryHTTPTransporter interface {
 	HTTPTransport(rt http.RoundTripper) http.RoundTripper
 }
 
-func newSchemaRegistryClient(cfg *SchemaRegistryConfig, tel TelemetryProvider) (SchemaRegistryClient, error) {
+// schemaRegistryAuth holds the credentials the Schema Registry client sends.
+// At most one of the fields is set; the zero value sends none.
+type schemaRegistryAuth struct {
+	// basic is the username and password for basic auth.
+	basic *basicCredentials
+
+	// tokens supplies bearer tokens. It is called for each request, so it
+	// should cache its tokens.
+	tokens oauth2.TokenSource
+}
+
+type basicCredentials struct {
+	username string
+	password string
+}
+
+// newSchemaRegistryAuth returns the Schema Registry credentials for cfg.AuthMode.
+// ts is the token source for [AuthToken], and is ignored by the other modes.
+func newSchemaRegistryAuth(cfg *Config, ts oauth2.TokenSource) (schemaRegistryAuth, error) {
+	switch cfg.AuthMode {
+	case AuthNone:
+		return schemaRegistryAuth{}, nil
+	case AuthPassword:
+		return schemaRegistryAuth{basic: &basicCredentials{username: cfg.Username, password: cfg.Password}}, nil
+	case AuthToken:
+		if ts == nil {
+			return schemaRegistryAuth{}, errors.New("auth mode token requires a token source")
+		}
+		return schemaRegistryAuth{tokens: ts}, nil
+	default:
+		return schemaRegistryAuth{}, fmt.Errorf("unsupported auth mode %d", cfg.AuthMode)
+	}
+}
+
+func newSchemaRegistryClient(
+	cfg *SchemaRegistryConfig,
+	auth schemaRegistryAuth,
+	tel TelemetryProvider,
+) (SchemaRegistryClient, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("schema registry config was not provided")
 	}
@@ -51,12 +91,17 @@ func newSchemaRegistryClient(cfg *SchemaRegistryConfig, tel TelemetryProvider) (
 	}
 
 	var cfgSR *sr.Config
-	if cfg.SchemaRegistryUser == "" && cfg.SchemaRegistryPassword == "" {
-		cfgSR = sr.NewConfig(cfg.SchemaRegistryURL)
-	} else {
+	switch {
+	case auth.basic != nil:
 		cfgSR = sr.NewConfigWithBasicAuthentication(
-			cfg.SchemaRegistryURL, cfg.SchemaRegistryUser, cfg.SchemaRegistryPassword,
+			cfg.SchemaRegistryURL, auth.basic.username, auth.basic.password,
 		)
+	case auth.tokens != nil:
+		cfgSR = sr.NewConfig(cfg.SchemaRegistryURL)
+		cfgSR.BearerAuthCredentialsSource = "CUSTOM"
+		cfgSR.AuthenticationHeaderProvider = &bearerHeaderProvider{tokens: auth.tokens}
+	default:
+		cfgSR = sr.NewConfig(cfg.SchemaRegistryURL)
 	}
 	cfgSR.HTTPClient = instrumentHTTPClient(cfgSR.HTTPClient, tel)
 	srClient, err := sr.NewClient(cfgSR)
@@ -70,6 +115,36 @@ func newSchemaRegistryClient(cfg *SchemaRegistryConfig, tel TelemetryProvider) (
 		client: srClient,
 		tracer: tel.Tracer(),
 	}, nil
+}
+
+// bearerHeaderProvider sets the Authorization header of Schema Registry
+// requests to a bearer token from tokens, which the client asks for on every
+// request.
+type bearerHeaderProvider struct {
+	tokens oauth2.TokenSource
+}
+
+func (p *bearerHeaderProvider) GetAuthenticationHeader() (string, error) {
+	tok, err := p.tokens.Token()
+	if err != nil {
+		return "", fmt.Errorf("get schema registry token: %w", err)
+	}
+	if tok.AccessToken == "" {
+		return "", errors.New("get schema registry token: empty access token")
+	}
+	return "Bearer " + tok.AccessToken, nil
+}
+
+// GetIdentityPoolID returns "", which leaves out the Confluent Cloud identity
+// pool header.
+func (*bearerHeaderProvider) GetIdentityPoolID() (string, error) {
+	return "", nil
+}
+
+// GetLogicalCluster returns "", which leaves out the Confluent Cloud logical
+// cluster header.
+func (*bearerHeaderProvider) GetLogicalCluster() (string, error) {
+	return "", nil
 }
 
 func (c *tracedSchemaRegistryClient) GetBySubjectAndID(
